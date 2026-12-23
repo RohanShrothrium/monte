@@ -9,8 +9,9 @@ use monte_core::{
     ActorId, BookEvent, BookLevel, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
 use monte_execution::{
-    CancelOrderIdentifier, FillLiquidity, OrderEvent, OrderManager, OrderRequest,
-    RecordingExecutionVenue, RejectReason,
+    BatchSendError, CancelOrderIdentifier, CancelOrderRequest, ExecutionError, ExecutionVenue,
+    FillLiquidity, OrderEvent, OrderManager, OrderRequest, RecordingExecutionVenue, RejectReason,
+    ReplaceOrderRequest, SubmitOrderRequest,
 };
 use monte_feed::{BookOrder, BookUpdate, FeedBookLevel, TradeUpdate};
 use monte_post_trade::{ActionTriggerType, ActionType, InMemoryPostTradeSink, PostTradeRecord};
@@ -6488,8 +6489,8 @@ fn a_stale_or_gapped_feed_holds_the_strategy_though_its_book_is_not_needed() {
 
 /// A fill still reaches its Actor while a book the strategy does not need
 /// (`requires_book: false`) has been emptied, so the Actor requotes; were
-/// the book needed, the fill would cancel every order and no Actor would see
-/// it.
+/// the book needed, emptying it would cancel every order, and the fill
+/// would send nothing.
 #[test]
 fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
     for requires_book in [true, false] {
@@ -6505,13 +6506,21 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
                 Vec::<FeedBookLevel>::new(),
                 Vec::<FeedBookLevel>::new(),
             ));
-        runner
+        let emptied = runner
             .on_book_update(
                 "REF.MONUSDC",
                 BookUpdate::new(8, Side::Buy, 100.0, 10_000.0, 20_000.0),
             )
             .unwrap();
         assert_eq!(runner.engine.feeds_valid(), !requires_book);
+        assert_eq!(
+            (emptied.order_requests.iter())
+                .filter(|request| matches!(request, OrderRequest::Cancel(_)))
+                .count(),
+            if requires_book { 2 } else { 0 },
+            "emptying a book cancels both quotes only if it is needed, got {:?}",
+            emptied.order_requests
+        );
         let bid = runner
             .venue
             .requests()
@@ -6548,8 +6557,8 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
         if requires_book {
             assert_eq!(
                 (submits, cancels),
-                (0, 1),
-                "the fill cancels the other quote, got {after_fill:?}"
+                (0, 0),
+                "both quotes were already cancelled, got {after_fill:?}"
             );
         } else {
             assert!(
@@ -6557,6 +6566,87 @@ fn a_fill_reaches_its_actor_while_a_book_the_strategy_does_not_need_is_empty() {
                 "the Quoter saw the fill and requoted, got {after_fill:?}"
             );
         }
+    }
+}
+
+/// A failed batch leaves the quotes live. Retry until sent, then wait for the acks.
+#[test]
+fn a_refused_cancel_for_an_unusable_book_is_sent_again_on_the_next_cycle() {
+    for crossed in [false, true] {
+        let (runner, quotes) = runner_with_two_resting_quotes(true);
+        let mut runner = StrategyRunner::new(
+            runner.engine,
+            RefusingVenue {
+                inner: runner.venue,
+                refuse: true,
+            },
+            runner.post_trade_sink,
+        );
+        let (bids, asks) = if crossed {
+            (
+                vec![FeedBookLevel::aggregate(102.0, 10_000.0)],
+                vec![FeedBookLevel::aggregate(101.0, 10_000.0)],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        runner
+            .engine
+            .market_data
+            .on_book_snapshot(BookSnapshot::new(7, "KURU1.MONUSDC", bids, asks));
+        let reference =
+            |timestamp| BookUpdate::new(timestamp, Side::Buy, 100.0, 10_000.0, 20_000.0);
+        assert!(
+            runner.on_book_update("REF.MONUSDC", reference(8)).is_err(),
+            "crossed {crossed}: the venue refused the cancels"
+        );
+        assert!(!runner.engine.feeds_valid());
+
+        runner.venue.refuse = false;
+        let sent_before = runner.venue.inner.requests().len();
+        runner.on_book_update("REF.MONUSDC", reference(9)).unwrap();
+        runner.on_book_update("REF.MONUSDC", reference(10)).unwrap();
+        let cancelled: Vec<_> = (runner.venue.inner.requests()[sent_before..].iter())
+            .filter(|request| matches!(request, OrderRequest::Cancel(_)))
+            .map(|request| request.internal_order_id().clone())
+            .collect();
+        assert_eq!(
+            cancelled, quotes,
+            "crossed {crossed}: the next cycle cancels both quotes once, and the one after sends nothing"
+        );
+    }
+}
+
+struct RefusingVenue {
+    inner: RecordingExecutionVenue,
+    refuse: bool,
+}
+
+impl ExecutionVenue for RefusingVenue {
+    fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.submit(request)
+    }
+
+    fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.cancel(request)
+    }
+
+    fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
+        self.inner.replace(request)
+    }
+
+    fn poll(&mut self) -> Vec<OrderEvent> {
+        self.inner.poll()
+    }
+
+    fn send_batch(&mut self, requests: &[OrderRequest]) -> Result<(), BatchSendError> {
+        if self.refuse {
+            return Err(BatchSendError {
+                error: ExecutionError::new("the command queue is full"),
+                sent_internal_order_ids: Vec::new(),
+            });
+        }
+        self.inner.send_batch(requests)
     }
 }
 
@@ -8126,7 +8216,8 @@ fn runner_with_resting_orders_and_emptied_book() -> (
             Vec::<FeedBookLevel>::new(),
         )))
         .unwrap();
-    assert!(unseed_cycle.order_requests.is_empty());
+    assert_eq!(unseed_cycle.order_requests.len(), 2);
+    assert_eq!(sent_cancel_ids(&runner), order_ids);
     assert!(!runner.engine.feeds_valid());
     (runner, order_ids)
 }
@@ -8161,8 +8252,7 @@ fn recorded_cancel_ids(
         .collect()
 }
 
-/// A lost diff's empty book snapshot leaves the quoted feed with no book; when
-/// the PnL mark then goes invalid, the pause cancels both resting orders. Each
+/// Losing the book cancels both quotes before the subsequent pause. Each
 /// cancel sent to the venue writes exactly one action record for that order,
 /// with an empty BBO, so a simulation's cancel count matches its actions.
 #[test]
@@ -8182,12 +8272,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
         runner.engine.strategy.state.mode,
         StrategyMode::NormalPaused
     );
-    assert!(
-        pause_cycle
-            .order_requests
-            .iter()
-            .all(|request| matches!(request, OrderRequest::Cancel(_)))
-    );
+    assert!(pause_cycle.order_requests.is_empty());
     let sent = sent_cancel_ids(&runner);
     assert_eq!(sent, order_ids);
     assert_eq!(recorded_cancel_ids(&runner), sent);
@@ -8195,7 +8280,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
         if let PostTradeRecord::Action(action) = record
             && action.action_type == ActionType::Cancel
         {
-            assert_eq!(action.trigger_type, ActionTriggerType::MarketData);
+            assert_eq!(action.trigger_type, ActionTriggerType::UnseededFeed);
             assert_eq!(action.bbo, monte_post_trade::BboRecord::default());
         }
     }
@@ -8213,8 +8298,7 @@ fn runner_records_each_cancel_sent_while_the_quoted_book_is_empty() {
 }
 
 /// A resting order filled while its book is empty still writes its fill record,
-/// so a simulation's strategy and post-trade fill counts agree, and the cancels
-/// its order-event cycle sends are recorded too.
+/// so a simulation's strategy and post-trade fill counts agree, without repeating the cancels.
 #[test]
 fn runner_records_a_fill_while_the_quoted_book_is_empty() {
     let (mut runner, order_ids) = runner_with_resting_orders_and_emptied_book();
@@ -8267,8 +8351,7 @@ fn runner_records_a_fill_while_the_quoted_book_is_empty() {
             .position_for_instrument(&InstrumentId::from("KURU1.MONUSDC")),
         400.0
     );
-    // The fill's own cycle sees the feed invalid, so it cancels both resting
-    // orders rather than placing new ones, and each cancel has its record.
+    // The fill neither requotes nor repeats a pending cancel.
     let submits = runner
         .venue
         .requests()
@@ -8282,7 +8365,7 @@ fn runner_records_a_fill_while_the_quoted_book_is_empty() {
         if let PostTradeRecord::Action(action) = record
             && action.action_type == ActionType::Cancel
         {
-            assert_eq!(action.trigger_type, ActionTriggerType::Fill);
+            assert_eq!(action.trigger_type, ActionTriggerType::UnseededFeed);
             assert_eq!(action.bbo, monte_post_trade::BboRecord::default());
         }
     }

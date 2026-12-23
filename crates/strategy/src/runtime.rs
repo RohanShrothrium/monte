@@ -644,6 +644,7 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
+            false,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
                 let update = single_update
@@ -706,6 +707,7 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
+            false,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
                 if slot
@@ -742,6 +744,17 @@ impl StrategyRuntime {
         events: &[ActorOrderEvent],
         mode_changed: bool,
     ) -> Vec<OrderIntent> {
+        self.dispatch_order_events(fair_values, books, events, mode_changed, false)
+    }
+
+    pub(crate) fn dispatch_order_events(
+        &self,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        events: &[ActorOrderEvent],
+        mode_changed: bool,
+        held: bool,
+    ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
         let evaluate_all = mode_changed
             || events
@@ -752,6 +765,7 @@ impl StrategyRuntime {
         self.collect_actor_intents_phase(
             books,
             &mut intents,
+            held,
             |signal_id| fair_values.get(signal_id).cloned(),
             |slot, ctx| {
                 let owned: Vec<&ActorOrderEvent> = events
@@ -763,6 +777,10 @@ impl StrategyRuntime {
                 let mut intents = Vec::new();
                 if !owned.is_empty() {
                     intents = slot.actor.on_order_events(ctx, &owned);
+                }
+                if held {
+                    // Deliver fills and acknowledgements, but never trade on stale inputs.
+                    return Vec::new();
                 }
                 // A delayed modify left an older quote resting. Recheck it
                 // against the current signal even if no new tick arrives.
@@ -801,7 +819,7 @@ impl StrategyRuntime {
     ) -> Vec<OrderIntent> {
         let mut intents = Vec::new();
 
-        self.collect_actor_intents_phase(books, &mut intents, snapshot_for, actor_intents);
+        self.collect_actor_intents_phase(books, &mut intents, false, snapshot_for, actor_intents);
 
         intents
     }
@@ -810,6 +828,7 @@ impl StrategyRuntime {
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
         intents: &mut Vec<OrderIntent>,
+        deliver_only: bool,
         snapshot_for: impl Fn(&SignalId) -> Option<SignalSnapshot>,
         mut actor_intents: impl FnMut(&ActorSlot, &ActorContext) -> Vec<OrderIntent>,
     ) {
@@ -818,11 +837,11 @@ impl StrategyRuntime {
         // the valuation has no snapshot, so Quoters can cancel resting orders
         // (for example, orders accepted before public book depth arrives).
         // `gate_intent` ensures only cancel intents can pass in these modes.
-        let cancel_only = self.state.mode.allows_only_cancels();
+        let allow_missing = deliver_only || self.state.mode.allows_only_cancels();
         for slot in &self.actors {
             let book = match books.get(&slot.instrument) {
                 Some(book) => Cow::Borrowed(book),
-                None if cancel_only => Cow::Owned(BookEvent::new(
+                None if allow_missing => Cow::Owned(BookEvent::new(
                     slot.instrument.clone(),
                     Vec::new(),
                     Vec::new(),
@@ -831,7 +850,7 @@ impl StrategyRuntime {
             };
             let fair_value = match snapshot_for(&slot.valuation) {
                 Some(fair_value) => fair_value,
-                None if cancel_only => SignalSnapshot {
+                None if allow_missing => SignalSnapshot {
                     value: monte_signals::SignalValue::Number(f64::NAN),
                     is_valid: false,
                 },
