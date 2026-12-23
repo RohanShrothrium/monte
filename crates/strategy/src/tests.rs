@@ -301,7 +301,7 @@ fn runtime_global_gating_blocks_risk_increasing_intents_in_reduce_only() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
     state.mode = StrategyMode::ReducePosition;
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 500.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 500.0);
 
     assert_eq!(runtime.gate_intent(submit_ioc(Side::Buy), None), None);
     assert_eq!(
@@ -462,7 +462,7 @@ fn runtime_price_collar_blocks_out_of_band_orders_and_cancels_modifies() {
     reduce_state.mode = StrategyMode::ReducePosition;
     let mut reduce_runtime = StrategyRuntime::new(reduce_state)
         .with_max_order_price_deviation_bps(instrument.clone(), 500.0);
-    reduce_runtime.set_position_for_instrument(instrument.clone(), 100.0);
+    reduce_runtime.set_position_for_instrument(&instrument, 100.0);
     assert_eq!(
         reduce_runtime.gate_intent(submit_limit(Side::Sell, 96.0), Some(&book)),
         Some(submit_limit(Side::Sell, 96.0))
@@ -863,7 +863,7 @@ fn runtime_skips_actors_in_trading_modes_when_book_or_valuation_missing() {
         let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
         state.mode = mode;
         let mut runtime = StrategyRuntime::new(state);
-        runtime.set_position_for_instrument("KURU1.MONUSDC", 10.0);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 10.0);
         runtime.add_actor(ActorSlot::new(
             Box::new(sample_quoter()),
             "Midpoint:fair",
@@ -918,7 +918,7 @@ fn marks_at(price: f64) -> BTreeMap<InstrumentId, f64> {
 #[test]
 fn reduce_position_stops_once_flat() {
     let mut runtime = reduce_position_runtime();
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
 
     runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -940,7 +940,7 @@ fn reduce_position_stops_once_flat() {
 fn reduce_position_counts_an_untradable_leftover_as_flat() {
     for (position, mark) in [(0.0004, 5.0), (-0.0004, 5.0), (1.999, 5.0), (-1.999, 5.0)] {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
 
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(mark)));
 
@@ -958,7 +958,7 @@ fn reduce_position_counts_an_untradable_leftover_as_flat() {
 fn reduce_position_names_the_leftover_it_counts_as_flat() {
     let reason = |position: f64| {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
         runtime
             .state
@@ -987,7 +987,7 @@ fn reduce_position_names_the_leftover_it_counts_as_flat() {
 fn reduce_position_keeps_reducing_a_tradable_position() {
     for position in [2.0, -2.0, 1_000.0] {
         let mut runtime = reduce_position_runtime();
-        runtime.set_position_for_instrument("KURU1.MONUSDC", position);
+        runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
 
         runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -1004,8 +1004,8 @@ fn reduce_position_keeps_reducing_a_tradable_position() {
 #[test]
 fn reduce_position_waits_for_every_instrument_to_be_flat() {
     let mut runtime = reduce_position_runtime();
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
-    runtime.set_position_for_instrument("REF.MONUSDC", 1e-9);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
+    runtime.set_position_for_instrument(&"REF.MONUSDC".into(), 1e-9);
 
     runtime.stop_reduce_position_when_flat(false, Some(&marks_at(5.0)));
 
@@ -1178,7 +1178,7 @@ fn runtime_collects_reduce_only_aggressor_sell_after_drawdown() {
     state.mode = StrategyMode::ReducePosition;
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 500.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 500.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(sample_aggressor()),
         "Midpoint:fair",
@@ -1213,7 +1213,7 @@ fn runtime_blocks_sell_intents_that_would_exceed_max_short_position() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -600.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -600.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(sample_aggressor()),
         "Midpoint:fair",
@@ -1249,7 +1249,7 @@ fn blocked_submit_then_cancel_reprice_cancels_all_stale_sells() {
         if collar {
             runtime = runtime.with_max_order_price_deviation_bps(instrument.clone(), 100.0);
         }
-        runtime.set_position_for_instrument(instrument.clone(), 1000.0);
+        runtime.set_position_for_instrument(&instrument, 1000.0);
         let quoter = Quoter::with_price_change_mode(
             ActorParams::new(
                 "Quoter:q1",
@@ -1359,7 +1359,7 @@ fn runtime_short_limit_counts_a_sell_until_its_cancel_is_confirmed() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -900.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -900.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -1422,7 +1422,7 @@ fn runtime_short_limit_counts_unanswered_ioc_sells() {
     };
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -600.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -600.0);
     runtime.add_actor(ActorSlot::new(
         Box::new(StaticIntentActor::new(
             "Actor:test",
@@ -1469,7 +1469,7 @@ fn runtime_short_limit_counts_a_modify_in_flight_once() {
     };
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -800.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -800.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new("Actor:test", vec![submit.clone()])),
@@ -1617,7 +1617,7 @@ fn runtime_short_limit_for_modify_counts_only_added_sell_quantity() {
     let state = flat_state(DrawdownParams::new(500.0, 1500.0)).with_max_short_position(1000.0);
 
     let mut runtime = StrategyRuntime::new(state);
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -880.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -880.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -1665,7 +1665,7 @@ fn runtime_short_limit_converts_blocked_modify_to_cancel() {
     let mut runtime = StrategyRuntime::new(state);
     // Position -950 plus resting sell 100 already exceeds max_short_position 1000:
     // a ModifyLimit trying to reprice the resting sell is blocked and must cancel it.
-    runtime.set_position_for_instrument("KURU1.MONUSDC", -950.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), -950.0);
     runtime.add_actor(
         ActorSlot::new(
             Box::new(StaticIntentActor::new(
@@ -3299,6 +3299,60 @@ fn the_runtime_starts_at_the_positions_its_build_options_give() {
         runtime.position_for_instrument(&InstrumentId::from("CRYSTAL.MONUSDC")),
         0.0
     );
+}
+
+#[test]
+fn correcting_inventory_with_a_cash_adjustment_preserves_marked_pnl() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let config = starting_position_config(&[quoter_config_json("Quoter:kuru", "KURU1.MONUSDC")]);
+    let options = RuntimeBuildOptions::new(0.01).with_starting_position(instrument.clone(), 100.0);
+    let mut runtime = StrategyRuntime::from_config(&config, &options).unwrap();
+    let mark = 20.0;
+    let marks = BTreeMap::from([(instrument.clone(), mark)]);
+    let starting = runtime.starting_position_value(&marks).unwrap();
+    let before = runtime
+        .state
+        .mark_to_position_value_at(mark, starting, starting, 1)
+        .unwrap();
+
+    // The caller books the cash leg once, even if a snapshot is repeated.
+    for timestamp in [2, 3] {
+        let change = 105.0 - runtime.position_for_instrument(&instrument);
+        runtime.state.quote_pnl -= change * mark;
+        assert!(runtime.set_position_for_instrument(&instrument, 105.0));
+        let value = runtime.position_value(&marks).unwrap();
+        assert_eq!(value, 2100.0);
+        assert_eq!(runtime.starting_position_value(&marks), Some(starting));
+        assert_eq!(runtime.state.quote_pnl, -100.0);
+        let after = runtime
+            .state
+            .mark_to_position_value_at(mark, value, starting, timestamp);
+        assert_eq!(after, Some(before));
+    }
+
+    runtime.apply_fill(&instrument, Fill::new(Side::Sell, mark, 2.0, 0.5));
+    assert_eq!(runtime.position_for_instrument(&instrument), 103.0);
+    assert_eq!(runtime.state.quote_pnl, -60.5);
+}
+
+#[test]
+fn position_correction_requires_a_finite_quantity_but_not_a_mark() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let other = InstrumentId::from("CRYSTAL.MONUSDC");
+    let state = runtime.state.clone();
+    assert!(runtime.set_position_for_instrument(&other, 7.0));
+    assert!(runtime.set_position_for_instrument(&instrument, -4.0));
+    assert_eq!(runtime.position_value(&BTreeMap::new()), None);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!runtime.set_position_for_instrument(&instrument, invalid));
+        assert_eq!(runtime.position_for_instrument(&instrument), -4.0);
+    }
+    assert!(runtime.set_position_for_instrument(&instrument, 0.0));
+    assert_eq!(runtime.position_for_instrument(&instrument), 0.0);
+    assert_eq!(runtime.position_for_instrument(&other), 7.0);
+    assert!(runtime.starting_positions_by_instrument().is_empty());
+    assert_eq!(runtime.state, state);
 }
 
 #[test]
@@ -7556,7 +7610,7 @@ fn a_single_mark_must_cover_every_position() {
     let feeds = SharedFeeds::for_batch(shared).with_pnl_marks(&marks);
     engine
         .strategy
-        .set_position_for_instrument("REF.MONUSDC", 1.0);
+        .set_position_for_instrument(&"REF.MONUSDC".into(), 1.0);
     for at in [10, 11] {
         let cycle = engine
             .on_shared_market_data_cycle(at, 0, &[], &snapshots, &books, feeds)
@@ -7564,7 +7618,7 @@ fn a_single_mark_must_cover_every_position() {
         assert!(cycle.metrics.is_none());
         engine
             .strategy
-            .set_position_for_instrument("KURU1.MONUSDC", 2.0);
+            .set_position_for_instrument(&"KURU1.MONUSDC".into(), 2.0);
     }
 }
 
@@ -7581,7 +7635,7 @@ fn borrowed_batch_marks_preserve_independent_inventory_and_cycle_outputs() {
         for engine in [&mut ordinary, &mut borrowed] {
             engine
                 .strategy
-                .set_position_for_instrument("KURU1.MONUSDC", position);
+                .set_position_for_instrument(&"KURU1.MONUSDC".into(), position);
         }
         let mut expected = ordinary
             .on_shared_market_data_cycle(time, 0, &[], &snapshots, &books, feeds)
@@ -8453,9 +8507,9 @@ fn batch_quote_hold_requires_current_orders_position_mode_and_valuation() {
     runtime.state.mode = StrategyMode::Stopped;
     assert!(!runtime.holds_quotes(&values));
     runtime.state.mode = StrategyMode::Normal;
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 100_000.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 100_000.0);
     assert!(!runtime.holds_quotes(&values));
-    runtime.set_position_for_instrument("KURU1.MONUSDC", 0.0);
+    runtime.set_position_for_instrument(&"KURU1.MONUSDC".into(), 0.0);
     assert!(runtime.holds_quotes(&values));
     runtime.sync_resting_orders(&OrderManager::new("test"));
     assert!(!runtime.holds_quotes(&values));
