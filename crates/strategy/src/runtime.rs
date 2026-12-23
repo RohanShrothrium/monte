@@ -448,14 +448,23 @@ impl StrategyRuntime {
             .unwrap_or(0.0)
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_position_for_instrument(
-        &mut self,
-        instrument: impl Into<InstrumentId>,
-        position: f64,
-    ) {
+    /// Replace live inventory from an authoritative account snapshot.
+    ///
+    /// First reconcile the fill stream with the snapshot so that fills already
+    /// reflected in the snapshot cannot be applied again. This method does
+    /// not recover missing fills or deduplicate delayed events.
+    ///
+    /// This is not a fill: starting inventory, cash and fees are unchanged.
+    /// To keep marked PnL unchanged, the caller must also offset the change
+    /// in position value in `state.quote_pnl` at its reconciliation mark.
+    /// Returns false without changing inventory if the quantity is not finite.
+    pub fn set_position_for_instrument(&mut self, instrument: &InstrumentId, position: f64) -> bool {
+        if !position.is_finite() {
+            return false;
+        }
         self.positions_by_instrument
-            .insert(instrument.into(), position);
+            .insert(instrument.clone(), position);
+        true
     }
 
     pub fn apply_fill(&mut self, instrument: &InstrumentId, fill: crate::Fill) {
