@@ -555,6 +555,12 @@ runner.lift(feed, t3)?;     // The breaker still prevents trading.
 runner.lift(breaker, t4)?;  // Re-evaluate with current risk and feed checks.
 ```
 
+`hold` and `lift` read the runner's own market data. Runners using shared
+market data should call `hold_with_context` and `lift_with_context` with
+the current fair values, books and feeds from the same shared snapshot.
+This lets the final release evaluate the strategy immediately, even when
+the runner's own books have never been seeded.
+
 Keys are independent even when names match. Holding or lifting the same key
 twice is idempotent. The first hold runs a cancellation cycle immediately;
 fills and acknowledgements still reach Actors, but their intents are ignored.

@@ -1,10 +1,13 @@
 //! Independent, caller-owned restrictions on new orders.
 use crate::{
-    StrategyEngineCycle, StrategyMode, StrategyRunner, StrategyRunnerError, StrategyRuntime,
+    SharedFeeds, StrategyEngine, StrategyEngineCycle, StrategyMode, StrategyRunner,
+    StrategyRunnerError, StrategyRuntime,
 };
-use monte_core::Timestamp;
-use monte_execution::ExecutionVenue;
-use monte_post_trade::PostTradeSink;
+use monte_core::{BookEvent, InstrumentId, SignalId, Timestamp};
+use monte_execution::{ExecutionVenue, OrderManagerError};
+use monte_post_trade::{ActionTriggerType, PostTradeSink};
+use monte_signals::SignalSnapshot;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A key for one restriction on one runtime. Copies share the same restriction.
@@ -100,7 +103,7 @@ impl<V: ExecutionVenue, S: PostTradeSink> StrategyRunner<V, S> {
         key: TradingHold,
         timestamp: Timestamp,
     ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
-        self.set_trading_hold(key, true, timestamp)
+        self.set_trading_hold(key, true, |engine| engine.on_manual_control(timestamp))
     }
 
     /// Release only this key. The last release forces a fresh evaluation, subject
@@ -110,20 +113,76 @@ impl<V: ExecutionVenue, S: PostTradeSink> StrategyRunner<V, S> {
         key: TradingHold,
         timestamp: Timestamp,
     ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
-        self.set_trading_hold(key, false, timestamp)
+        self.set_trading_hold(key, false, |engine| engine.on_manual_control(timestamp))
+    }
+
+    /// Like [`Self::hold`] for a runner using shared market data. Supply the
+    /// current fair values, books and feeds from the same shared snapshot.
+    pub fn hold_with_context<'a>(
+        &mut self,
+        key: TradingHold,
+        timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        shared_market_data: impl Into<SharedFeeds<'a>>,
+    ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
+        self.set_shared_trading_hold(key, true, timestamp, fair_values, books, shared_market_data)
+    }
+
+    /// Like [`Self::lift`] for a runner using shared market data. Supply the
+    /// current fair values, books and feeds from the same shared snapshot.
+    pub fn lift_with_context<'a>(
+        &mut self,
+        key: TradingHold,
+        timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        shared_market_data: impl Into<SharedFeeds<'a>>,
+    ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
+        self.set_shared_trading_hold(
+            key,
+            false,
+            timestamp,
+            fair_values,
+            books,
+            shared_market_data,
+        )
+    }
+
+    fn set_shared_trading_hold<'a>(
+        &mut self,
+        key: TradingHold,
+        active: bool,
+        timestamp: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        shared_market_data: impl Into<SharedFeeds<'a>>,
+    ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
+        self.set_trading_hold(key, active, |engine| {
+            // A control transition always needs a fresh risk evaluation.
+            let feeds = shared_market_data.into().with_cached_metrics(None);
+            engine.collect_shared_cycle(
+                timestamp,
+                &[],
+                ActionTriggerType::ManualControl,
+                fair_values,
+                books,
+                feeds,
+            )
+        })
     }
 
     fn set_trading_hold(
         &mut self,
         key: TradingHold,
         active: bool,
-        timestamp: Timestamp,
+        run: impl FnOnce(&mut StrategyEngine) -> Result<StrategyEngineCycle, OrderManagerError>,
     ) -> Result<Option<StrategyEngineCycle>, TradingHoldError<S::Error>> {
         match self.engine.strategy.set_hold(key, active) {
             None => Err(TradingHoldError::WrongRuntime),
             Some(false) => Ok(None),
             Some(true) => self
-                .on_manual_control(timestamp)
+                .run_cycle(run)
                 .map(Some)
                 .map_err(TradingHoldError::Cycle),
         }

@@ -696,21 +696,13 @@ impl StrategyEngine {
             });
         }
 
-        let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
-        let feeds = shared_market_data.into();
-        self.index_feeds_in(feeds.data);
-        let feeds_valid = (feeds.all_valid && self.feed_indices.shared_complete)
-            || self.feeds_valid_with(feeds.data);
-        let with_empty = self.with_empty_books(books);
-        let books = &*with_empty;
-        self.collect_cycle_from(
-            CycleNotifications::Omit(signal_notifications),
+        self.collect_shared_cycle(
             timestamp,
-            force_actor_evaluation,
+            signal_notifications,
             ActionTriggerType::MarketData,
             fair_values,
-            CycleBooks::Shared { books, feeds },
-            feeds_valid,
+            books,
+            shared_market_data.into(),
         )
     }
 
@@ -735,20 +727,41 @@ impl StrategyEngine {
             });
         }
 
-        let force_actor_evaluation = !self.strategy.state.launch_fair_value_initialized;
-        let feeds = shared_market_data.into();
+        self.collect_shared_cycle(
+            timestamp,
+            signal_notifications,
+            ActionTriggerType::TimeClock,
+            fair_values,
+            books,
+            shared_market_data.into(),
+        )
+    }
+
+    pub(crate) fn collect_shared_cycle(
+        &mut self,
+        timestamp: Timestamp,
+        signal_notifications: &[SignalNotification],
+        trigger_type: ActionTriggerType,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+        books: &BTreeMap<InstrumentId, BookEvent>,
+        feeds: SharedFeeds<'_>,
+    ) -> Result<StrategyEngineCycle, OrderManagerError> {
+        let force_actor_evaluation = matches!(trigger_type, ActionTriggerType::ManualControl)
+            || !self.strategy.state.launch_fair_value_initialized;
         self.index_feeds_in(feeds.data);
         let feeds_valid = (feeds.all_valid && self.feed_indices.shared_complete)
             || self.feeds_valid_with(feeds.data);
         let with_empty = self.with_empty_books(books);
-        let books = &*with_empty;
         self.collect_cycle_from(
             CycleNotifications::Omit(signal_notifications),
             timestamp,
             force_actor_evaluation,
-            ActionTriggerType::TimeClock,
+            trigger_type,
             fair_values,
-            CycleBooks::Shared { books, feeds },
+            CycleBooks::Shared {
+                books: &with_empty,
+                feeds,
+            },
             feeds_valid,
         )
     }

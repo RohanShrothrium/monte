@@ -217,3 +217,104 @@ fn refused_hold_cancels_retry_without_duplicate_in_flight_requests() {
             .is_empty()
     );
 }
+
+#[test]
+fn shared_hold_preserves_valid_marks_and_requotes_on_lift() {
+    let config = quoter_with_reference_feed_config("");
+    let options = RuntimeBuildOptions::new(0.01).with_strategy_id("Strategy:shared");
+    let registry = SignalRegistry::with_builtins();
+    let engine = StrategyEngine::from_config(&config, &options, &registry).unwrap();
+    let mut shared = MarketDataEngine::from_signal_configs(
+        &config.signals,
+        ["REF.MONUSDC", "KURU1.MONUSDC"].map(InstrumentId::from),
+        &registry,
+    )
+    .unwrap();
+    let snapshot = |instrument: &str| {
+        BookSnapshot::new(
+            1,
+            instrument,
+            [FeedBookLevel::aggregate(99.0, 10_000.0)],
+            [FeedBookLevel::aggregate(101.0, 10_000.0)],
+        )
+    };
+    shared.on_book_snapshot(snapshot("KURU1.MONUSDC"));
+    let packet = MarketDataPacket::book_snapshot(snapshot("REF.MONUSDC"));
+    let trigger = ReplayTrigger::from_packet(&packet);
+    shared.on_packet_signal_notifications(packet);
+    let fair_values = shared.signal_snapshots_for(engine.fair_value_signal_ids());
+    let books = shared.aggregate_books_for(engine.actor_instruments());
+
+    let mut runner = StrategyRunner::new(
+        engine,
+        RecordingExecutionVenue::new(),
+        InMemoryPostTradeSink::new(),
+    );
+    let key = runner.engine.strategy.register_hold("feed");
+    let cycle = runner
+        .on_shared_market_data_cycle(
+            2,
+            0,
+            &[],
+            &fair_values,
+            &books,
+            SharedFeeds::for_batch(&shared),
+            &trigger,
+        )
+        .unwrap();
+    assert_eq!(cycle.order_requests.len(), 2);
+    for (i, q) in cycle.order_requests.iter().enumerate() {
+        runner
+            .on_order_event_with_context(
+                OrderEvent::Accepted {
+                    timestamp: 3,
+                    internal_order_id: q.internal_order_id().clone(),
+                    venue_order_id: VenueOrderId::from(format!("v{i}")),
+                    transaction_hash: None,
+                },
+                &fair_values,
+                &books,
+            )
+            .unwrap();
+    }
+    runner
+        .engine
+        .strategy
+        .state
+        .drawdown_params
+        .pnl_mark_resume_delay_ns = 100;
+
+    let held = runner
+        .hold_with_context(key, 200, &fair_values, &books, &shared)
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.engine.strategy.state.mode, StrategyMode::Normal);
+    assert_eq!(runner.engine.strategy.state.pnl_marks_valid_since, Some(2));
+    assert_eq!(held.order_requests.len(), 2);
+    for request in &held.order_requests {
+        assert!(matches!(request, OrderRequest::Cancel(_)));
+        runner
+            .on_order_event_with_context(
+                OrderEvent::CancelAccepted {
+                    timestamp: 201,
+                    internal_order_id: request.internal_order_id().clone(),
+                    transaction_hash: None,
+                },
+                &fair_values,
+                &books,
+            )
+            .unwrap();
+    }
+    let resumed = runner
+        .lift_with_context(key, 202, &fair_values, &books, &shared)
+        .unwrap()
+        .unwrap();
+    assert_eq!(runner.engine.strategy.state.pnl_marks_valid_since, Some(2));
+    assert_eq!(resumed.order_requests.len(), 2);
+    assert!(
+        resumed
+            .order_requests
+            .iter()
+            .all(|request| matches!(request, OrderRequest::Submit(_)))
+    );
+}
