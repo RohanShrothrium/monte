@@ -438,7 +438,7 @@ impl StrategyEngine {
     /// Whether a repeated valid mark can leave this case idle between events.
     pub fn stable_after_batch_cycle(&self) -> bool {
         let state = &self.strategy.state;
-        state.mode == StrategyMode::Normal
+        self.strategy.effective_mode() == StrategyMode::Normal
             && state.launch_fair_value_initialized
             && state.trading_hours.is_none()
             && self.feed_indices.books_initialized()
@@ -1095,7 +1095,7 @@ impl StrategyEngine {
                 mode_changed,
                 self.feed_invalid_since_seen_valid,
             );
-            if self.feed_invalid_since_seen_valid {
+            if self.feed_invalid_since_seen_valid || self.strategy.is_held() {
                 order_intents = self.cancel_all_intents();
             }
             #[cfg(feature = "profiling")]
@@ -1323,7 +1323,7 @@ impl StrategyEngine {
         self.strategy
             .stop_reduce_position_when_flat(self.order_manager.has_open_orders(), marks);
         let metrics = metrics.map(|metrics| StrategyMetrics {
-            mode: self.strategy.state.mode,
+            mode: self.strategy.effective_mode(),
             ..metrics
         });
         let actor_notifications = match &signal_notifications {
@@ -1375,7 +1375,8 @@ impl StrategyEngine {
             .track_traded_books(data, self.strategy.actors());
         self.feed_indices.update_book_wakeups(data);
         let mut single_update = None;
-        if !feeds_valid
+        if self.strategy.is_held()
+            || !feeds_valid
             || (!force_all
                 && self.feed_indices.book_wakeups.is_empty()
                 && !actor_valuation_changed.unwrap_or_else(|| {
@@ -1390,7 +1391,9 @@ impl StrategyEngine {
         {
             // Retry refused cancels until recovery. Pending cancels are excluded
             // by cancel_all_intents and the usual rate-limit backoff still applies.
-            let cancel_trigger = if feeds_valid {
+            let cancel_trigger = if self.strategy.is_held() {
+                Some(trigger_type)
+            } else if feeds_valid {
                 None
             } else if !self.crossed_feeds.is_empty() {
                 Some(ActionTriggerType::CrossedBook)
@@ -1748,7 +1751,10 @@ impl StrategyEngine {
         };
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.mark_to_fair_value, mark_start);
-        metrics
+        metrics.map(|metrics| StrategyMetrics {
+            mode: self.strategy.effective_mode(),
+            ..metrics
+        })
     }
 
     /// The signals a cycle reads from its fair values: every PnL mark and
@@ -1954,6 +1960,18 @@ impl StrategyEngine {
         let mut order_intents =
             self.rate_limit_backoff
                 .filter_intents(order_intents, timestamp, &self.order_manager);
+        // Engine-generated work also passes here, after recovery and backoff.
+        if self.strategy.is_held() {
+            order_intents.retain(|intent| {
+                matches!(
+                    intent,
+                    OrderIntent::Cancel { .. }
+                        | OrderIntent::CancelAllForSide { .. }
+                        | OrderIntent::CancelOrder { .. }
+                        | OrderIntent::CancelAllForActor { .. }
+                )
+            });
+        }
         let result = self
             .order_manager
             .apply_intents_inline(order_intents.drain(..), timestamp);
@@ -2074,7 +2092,7 @@ impl StrategyEngine {
                     });
                 snapshots.push(ActionSnapshot {
                     actor,
-                    mode: self.strategy.state.mode,
+                    mode: self.strategy.effective_mode(),
                     position: self.strategy.position_for_instrument(instrument),
                     fair,
                     bbo: books
@@ -2166,7 +2184,7 @@ impl StrategyEngine {
                 self.order_manager.strategy_id().clone(),
                 self.prod_strategy_id,
                 slot.actor_type.clone(),
-                self.strategy.state.mode,
+                self.strategy.effective_mode(),
                 self.strategy.position_for_instrument(instrument),
                 slot.valuation.clone(),
                 fair_value,
