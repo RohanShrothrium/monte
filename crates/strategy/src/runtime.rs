@@ -518,6 +518,22 @@ impl StrategyRuntime {
         true
     }
 
+    /// Apply a signed non-trade change, such as a deposit or withdrawal.
+    ///
+    /// Each call adds the delta to live inventory. The caller must apply each
+    /// change once and exclude fills already accounted for by the fill stream.
+    /// Starting inventory, cash and fees are unchanged. To keep marked PnL
+    /// unchanged, offset the change in position value in `state.quote_pnl`.
+    /// Returns false without mutation if the delta or result is not finite.
+    pub fn adjust_position_for_instrument(
+        &mut self,
+        instrument: &InstrumentId,
+        delta: f64,
+    ) -> bool {
+        let position = self.position_for_instrument(instrument) + delta;
+        self.set_position_for_instrument(instrument, position)
+    }
+
     pub fn apply_fill(&mut self, instrument: &InstrumentId, fill: crate::Fill) {
         self.state.apply_fill(fill);
         let signed_quantity = match fill.side {

@@ -3979,6 +3979,50 @@ fn position_correction_requires_a_finite_quantity_but_not_a_mark() {
 }
 
 #[test]
+fn inventory_adjustment_preserves_a_fill_in_either_order() {
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let config = starting_position_config(&[quoter_config_json("Quoter:kuru", "KURU1.MONUSDC")]);
+    let options = RuntimeBuildOptions::new(0.01).with_starting_position(instrument.clone(), 100.0);
+    for adjust_first in [true, false] {
+        let mut runtime = StrategyRuntime::from_config(&config, &options).unwrap();
+        let mut expected = runtime.state.clone();
+        let fill = Fill::new(Side::Buy, 20.0, 10.0, 0.5);
+        expected.apply_fill(fill);
+        if adjust_first {
+            assert!(runtime.adjust_position_for_instrument(&instrument, 5.0));
+        }
+        runtime.apply_fill(&instrument, fill);
+        if !adjust_first {
+            assert!(runtime.adjust_position_for_instrument(&instrument, 5.0));
+        }
+        assert_eq!(runtime.position_for_instrument(&instrument), 115.0);
+        assert_eq!(
+            runtime.starting_positions_by_instrument()[&instrument],
+            100.0
+        );
+        assert_eq!(runtime.state, expected);
+    }
+}
+
+#[test]
+fn inventory_adjustments_accumulate_and_reject_non_finite_results() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let other = InstrumentId::from("CRYSTAL.MONUSDC");
+    for expected in [-2.0, -4.0] {
+        assert!(runtime.adjust_position_for_instrument(&other, -2.0));
+        assert_eq!(runtime.position_for_instrument(&other), expected);
+    }
+    assert!(runtime.adjust_position_for_instrument(&instrument, f64::MAX));
+    let positions = runtime.positions_by_instrument().clone();
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+        assert!(!runtime.adjust_position_for_instrument(&instrument, invalid));
+        assert_eq!(runtime.positions_by_instrument(), &positions);
+    }
+    assert_eq!(runtime.position_for_instrument(&other), -4.0);
+}
+
+#[test]
 fn a_non_finite_starting_position_is_rejected() {
     let config = starting_position_config(&[quoter_config_json("Quoter:kuru", "KURU1.MONUSDC")]);
     let options = RuntimeBuildOptions::new(0.01).with_starting_position("KURU1.MONUSDC", f64::NAN);
