@@ -4005,6 +4005,22 @@ fn inventory_adjustment_preserves_a_fill_in_either_order() {
 }
 
 #[test]
+fn zero_inventory_adjustment_does_not_require_a_new_mark() {
+    let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
+    let instrument = InstrumentId::from("KURU1.MONUSDC");
+    let other = InstrumentId::from("CRYSTAL.MONUSDC");
+    assert!(runtime.set_position_for_instrument(&instrument, 2.0));
+    let marks = BTreeMap::from([(instrument, 20.0)]);
+    let traded = runtime.traded_instruments();
+
+    for delta in [0.0, -0.0] {
+        assert!(runtime.adjust_position_for_instrument(&other, delta));
+        assert_eq!(runtime.traded_instruments(), traded);
+        assert_eq!(runtime.position_value(&marks), Some(40.0));
+    }
+}
+
+#[test]
 fn inventory_adjustments_accumulate_and_reject_non_finite_results() {
     let mut runtime = StrategyRuntime::new(flat_state(DrawdownParams::new(500.0, 1500.0)));
     let instrument = InstrumentId::from("KURU1.MONUSDC");

@@ -522,6 +522,7 @@ impl StrategyRuntime {
     ///
     /// Each call adds the delta to live inventory. The caller must apply each
     /// change once and exclude fills already accounted for by the fill stream.
+    /// A zero delta creates no new position or requirement for a mark.
     /// Starting inventory, cash and fees are unchanged. To keep marked PnL
     /// unchanged, offset the change in position value in `state.quote_pnl`.
     /// Returns false without mutation if the delta or result is not finite.
@@ -530,6 +531,9 @@ impl StrategyRuntime {
         instrument: &InstrumentId,
         delta: f64,
     ) -> bool {
+        if delta == 0.0 && !self.positions_by_instrument.contains_key(instrument) {
+            return true;
+        }
         let position = self.position_for_instrument(instrument) + delta;
         self.set_position_for_instrument(instrument, position)
     }
